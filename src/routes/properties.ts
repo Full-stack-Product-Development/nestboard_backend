@@ -7,7 +7,8 @@ import {
   toRoomTypeDTO,
 } from "../lib/dto.js";
 import { validateBody } from "../middleware/validate.js";
-import { createPropertySchema } from "../schemas/property.js";
+import { createPropertySchema, updatePropertySchema } from "../schemas/property.js";
+import { createRoomSchema, createRoomTypeSchema, updateRoomSchema, updateRoomTypeSchema, } from "../schemas/room.js";
 import { Errors } from "../lib/errors.js";
 import { optionalAuth, requireRole, verifyJwt } from "../middleware/auth.js";
 import { Role } from "../generated/enums.js";
@@ -28,6 +29,43 @@ function getPagination(query: Record<string, unknown>) {
   const limit = Math.min(rawLimit, 50);
   const skip = (page - 1) * limit;
   return { page, limit, skip, take: limit };
+}
+
+async function getOwnedProperty(vendorId: string, propertyId: string) {
+  const property = await prisma.property.findFirst({
+    where: { id: propertyId, vendorId },
+    select: { id: true },
+  });
+  if (!property) throw Errors.notFound("Property");
+}
+
+async function getOwnedRoomType(
+  vendorId: string,
+  propertyId: string,
+  roomTypeId: string,
+) {
+  const roomType = await prisma.roomType.findFirst({
+    where: { id: roomTypeId, propertyId, property: { vendorId } },
+    select: { id: true },
+  });
+  if (!roomType) throw Errors.notFound("Room type");
+}
+
+async function getOwnedRoom(
+  vendorId: string,
+  propertyId: string,
+  roomTypeId: string,
+  roomId: string,
+) {
+  const room = await prisma.room.findFirst({
+    where: {
+      id: roomId,
+      roomTypeId,
+      roomType: { propertyId, property: { vendorId } },
+    },
+    select: { id: true },
+  });
+  if (!room) throw Errors.notFound("Room");
 }
 
 // Availability defaults to "right now"; pass ?startMonth=YYYY-MM&durationMonths=N
@@ -165,12 +203,25 @@ propertiesRouter.get("/", optionalAuth, async (req, res, next) => {
   try {
     const { page, limit, skip, take } = getPagination(req.query);
     const where = propertyFilters(req.query);
+
+    const sort = typeof req.query.sort === "string" ? req.query.sort : "newest";
+    let orderBy: Prisma.PropertyOrderByWithRelationInput[];
+    switch (sort) {
+      case "rating":
+        orderBy = [{ rating: "desc" }, { id: "desc" }];
+        break;
+      case "oldest":
+        orderBy = [{ createdAt: "asc" }, { id: "asc" }];
+        break;
+      default:
+        orderBy = [{ createdAt: "desc" }, { id: "desc" }];
+    }
+
     const [total, properties] = await prisma.$transaction([
       prisma.property.count({ where }),
       prisma.property.findMany({
         where,
-        // id breaks createdAt ties so page order is deterministic
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        orderBy,
         skip,
         take,
         include: { roomTypes: true },
@@ -208,7 +259,7 @@ propertiesRouter.get(
       const vendorId = req.user?.id;
       if (!vendorId) throw Errors.unauthenticated();
       const properties = await prisma.property.findMany({
-        where: { isActive: true, vendorId },
+        where: { vendorId },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         include: { roomTypes: true },
       });
@@ -376,7 +427,7 @@ propertiesRouter.get("/:id", optionalAuth, async (req, res, next) => {
     const property = await prisma.property.findUnique({
       where: { id: String(req.params.id) },
       include: {
-        roomTypes: { include: { rooms: { select: { id: true } } } },
+        roomTypes: { include: { rooms: { select: { id: true, seatCapacity: true } } } },
       },
     });
     if (!property) throw Errors.notFound("Property");
@@ -387,7 +438,7 @@ propertiesRouter.get("/:id", optionalAuth, async (req, res, next) => {
     const window = availabilityWindow(req.query);
     const booked = await bookedSeatsByRoom(roomIds, window);
     const totalSeats = property.roomTypes.reduce(
-      (sum, rt) => sum + rt.seatCapacity * rt.rooms.length,
+      (sum, rt) => sum + rt.rooms.reduce((s, r) => s + r.seatCapacity, 0),
       0,
     );
     const bookedSeats = [...booked.values()].reduce((a, b) => a + b, 0);
@@ -428,19 +479,205 @@ propertiesRouter.post(
   },
 );
 
+propertiesRouter.patch(
+  "/:id",
+  verifyJwt,
+  requireRole(Role.ADMIN),
+  validateBody(updatePropertySchema),
+  async (req, res, next) => {
+    try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      const property = await prisma.property.findUnique({
+        where: { id: String(req.params.id) },
+        select: { id: true, vendorId: true },
+      });
+      if (!property) throw Errors.notFound("Property");
+      if (property.vendorId !== vendorId) throw Errors.forbidden();
+      const updated = await prisma.property.update({
+        where: { id: property.id },
+        data: req.body,
+      });
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+propertiesRouter.post(
+  "/:id/room-types",
+  verifyJwt,
+  requireRole(Role.ADMIN),
+  validateBody(createRoomTypeSchema),
+  async (req, res, next) => {
+    try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      await getOwnedProperty(vendorId, String(req.params.id));
+      const roomType = await prisma.roomType.create({
+        data: { ...req.body, propertyId: String(req.params.id) },
+      });
+      res.status(201).json(roomType);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+propertiesRouter.patch(
+  "/:propertyId/room-types/:roomTypeId",
+  verifyJwt,
+  requireRole(Role.ADMIN),
+  validateBody(updateRoomTypeSchema),
+  async (req, res, next) => {
+    try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      await getOwnedRoomType(
+        vendorId,
+        String(req.params.propertyId),
+        String(req.params.roomTypeId),
+      );
+      const roomType = await prisma.roomType.update({
+        where: { id: String(req.params.roomTypeId) },
+        data: req.body,
+      });
+      res.json(roomType);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+propertiesRouter.delete(
+  "/:propertyId/room-types/:roomTypeId",
+  verifyJwt,
+  requireRole(Role.ADMIN),
+  async (req, res, next) => {
+    try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      await getOwnedRoomType(
+        vendorId,
+        String(req.params.propertyId),
+        String(req.params.roomTypeId),
+      );
+      await prisma.roomType.delete({
+        where: { id: String(req.params.roomTypeId) },
+      });
+      res.status(204).send();
+    } catch (err) {
+      const errCode = (err as { code?: string }).code;
+      if (errCode === "P2003" || errCode === "P2039") {
+        next(Errors.conflict("In use by a booking; cannot delete"));
+        return;
+      }
+      next(err);
+    }
+  },
+);
+
+propertiesRouter.post(
+  "/:propertyId/room-types/:roomTypeId/rooms",
+  verifyJwt,
+  requireRole(Role.ADMIN),
+  validateBody(createRoomSchema),
+  async (req, res, next) => {
+    try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      await getOwnedRoomType(
+        vendorId,
+        String(req.params.propertyId),
+        String(req.params.roomTypeId),
+      );
+      const room = await prisma.room.create({
+        data: { ...req.body, roomTypeId: String(req.params.roomTypeId) },
+      });
+      res.status(201).json(room);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+propertiesRouter.patch(
+  "/:propertyId/room-types/:roomTypeId/rooms/:roomId",
+  verifyJwt,
+  requireRole(Role.ADMIN),
+  validateBody(updateRoomSchema),
+  async (req, res, next) => {
+    try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      await getOwnedRoom(
+        vendorId,
+        String(req.params.propertyId),
+        String(req.params.roomTypeId),
+        String(req.params.roomId),
+      );
+      const room = await prisma.room.update({
+        where: { id: String(req.params.roomId) },
+        data: req.body,
+      });
+      res.json(room);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+propertiesRouter.delete(
+  "/:propertyId/room-types/:roomTypeId/rooms/:roomId",
+  verifyJwt,
+  requireRole(Role.ADMIN),
+  async (req, res, next) => {
+    try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      await getOwnedRoom(
+        vendorId,
+        String(req.params.propertyId),
+        String(req.params.roomTypeId),
+        String(req.params.roomId),
+      );
+      await prisma.room.delete({ where: { id: String(req.params.roomId) } });
+      res.status(204).send();
+    } catch (err) {
+      const errCode = (err as { code?: string }).code;
+      if (errCode === "P2003" || errCode === "P2039") {
+        next(Errors.conflict("In use by a booking; cannot delete"));
+        return;
+      }
+      next(err);
+    }
+  },
+);
+
 propertiesRouter.delete(
   "/:id",
   verifyJwt,
   requireRole(Role.ADMIN),
   async (req, res, next) => {
     try {
+      const vendorId = req.user?.id;
+      if (!vendorId) throw Errors.unauthenticated();
+      await getOwnedProperty(vendorId, String(req.params.id));
       await prisma.property.delete({
-        where: {
-          id: String(req.params.id),
-        },
+        where: { id: String(req.params.id) },
       });
       res.status(204).send();
     } catch (err) {
+      const errCode = (err as { code?: string }).code;
+      if (errCode === "P2003" || errCode === "P2039") {
+        next(
+          Errors.conflict(
+            "Property has rooms or bookings; deactivate it instead",
+          ),
+        );
+        return;
+      }
       next(err);
     }
   },
@@ -453,7 +690,7 @@ propertiesRouter.get("/:id/room-types", async (req, res, next) => {
       include: {
         roomTypes: {
           orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-          include: { rooms: { select: { id: true } } },
+          include: { rooms: { select: { id: true, seatCapacity: true } } },
         },
       },
     });
@@ -462,7 +699,10 @@ propertiesRouter.get("/:id/room-types", async (req, res, next) => {
     const roomIds = property.roomTypes.flatMap((rt) =>
       rt.rooms.map((room) => room.id),
     );
-    const window = availabilityWindow(req.query);
+    // const window = availabilityWindow(req.query);
+    const window = req.query.all === "true"
+    ? {start:new Date("2000-01-01"), end:new Date("2100-01-01")}
+    : availabilityWindow(req.query)
     const booked = await bookedSeatsByRoom(roomIds, window);
 
     res.json(
@@ -471,7 +711,8 @@ propertiesRouter.get("/:id/room-types", async (req, res, next) => {
           (sum, room) => sum + (booked.get(room.id) ?? 0),
           0,
         );
-        return toRoomTypeDTO(rt, rt.rooms.length, bookedSeats);
+        const totalSeatCapacity = rt.rooms.reduce((s, r) => s + r.seatCapacity, 0);
+        return toRoomTypeDTO(rt, rt.rooms.length, totalSeatCapacity, bookedSeats);
       }),
     );
   } catch (err) {
@@ -510,7 +751,7 @@ propertiesRouter.get("/:id/room-types/:roomTypeId", async (req, res, next) => {
       return {
         roomId: room.id,
         roomName: room.roomLabel,
-        booking: Array.from({ length: roomType.seatCapacity }, (_, i) => {
+        booking: Array.from({ length: room.seatCapacity }, (_, i) => {
           const tenant = tenantBySeat.get(i + 1);
           return {
             seatIndex: i + 1,
@@ -525,7 +766,7 @@ propertiesRouter.get("/:id/room-types/:roomTypeId", async (req, res, next) => {
       id: roomType.id,
       name: roomType.name,
       pricePerMonth: roomType.pricePerMonth.toString(),
-      maxSeatsCount: roomType.seatCapacity,
+      seatCapacity: rooms.reduce((s, r) => s + r.booking.length, 0),
       roomsCount: rooms.length,
       hasAC: roomType.hasAC,
       rooms,

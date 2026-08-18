@@ -57,7 +57,9 @@ export const ModelName = {
   RoomType: 'RoomType',
   Room: 'Room',
   Booking: 'Booking',
-  Favorite: 'Favorite'
+  Favorite: 'Favorite',
+  Review: 'Review',
+  Notification: 'Notification'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -128,7 +130,6 @@ export const RoomTypeScalarFieldEnum = {
   propertyId: 'propertyId',
   name: 'name',
   pricePerMonth: 'pricePerMonth',
-  seatCapacity: 'seatCapacity',
   hasAC: 'hasAC',
   isAvailable: 'isAvailable',
   createdAt: 'createdAt'
@@ -141,6 +142,7 @@ export const RoomScalarFieldEnum = {
   id: 'id',
   roomTypeId: 'roomTypeId',
   roomLabel: 'roomLabel',
+  seatCapacity: 'seatCapacity',
   isAvailable: 'isAvailable',
   createdAt: 'createdAt'
 } as const
@@ -172,6 +174,33 @@ export const FavoriteScalarFieldEnum = {
 } as const
 
 export type FavoriteScalarFieldEnum = (typeof FavoriteScalarFieldEnum)[keyof typeof FavoriteScalarFieldEnum]
+
+
+export const ReviewScalarFieldEnum = {
+  id: 'id',
+  userId: 'userId',
+  propertyId: 'propertyId',
+  bookingId: 'bookingId',
+  rating: 'rating',
+  comment: 'comment',
+  createdAt: 'createdAt'
+} as const
+
+export type ReviewScalarFieldEnum = (typeof ReviewScalarFieldEnum)[keyof typeof ReviewScalarFieldEnum]
+
+
+export const NotificationScalarFieldEnum = {
+  id: 'id',
+  userId: 'userId',
+  type: 'type',
+  message: 'message',
+  read: 'read',
+  bookingId: 'bookingId',
+  propertyId: 'propertyId',
+  createdAt: 'createdAt'
+} as const
+
+export type NotificationScalarFieldEnum = (typeof NotificationScalarFieldEnum)[keyof typeof NotificationScalarFieldEnum]
 
 
 export const SortOrder = {
